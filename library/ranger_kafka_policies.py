@@ -1,8 +1,6 @@
 #!/usr/bin/python
 # -*- coding: utf-8 -*-
 
-# (c) 2017, BROADSoftware
-#
 # This software is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
@@ -16,25 +14,24 @@
 # You should have received a copy of the GNU General Public License
 # along with this software. If not, see <http://www.gnu.org/licenses/>.
 
-
 DOCUMENTATION = '''
 ---
 module: ranger_kafka_policies
 short_description: Manage definition of Kafka Policy in Apache Ranger
 description:
-     - This module will allow you to manage Kafka policy in Apache Ranger. 
+     - This module will allow you to manage Kafka policy in Apache Ranger.
      - Please refer to Apache Ranger documentation for authorization policy concept and usage.
 options:
   admin_url:
     description:
-      - The Ranger base URL to access Ranger API. Same host:port as the Ranger Admin GUI. Typically http://myranger.server.com:6080 or https://myranger.server.com:6182  
+      - The Ranger base URL to access Ranger API. Same host:port as the Ranger Admin GUI. Typically http://myranger.server.com:6080 or https://myranger.server.com:6182
     required: true
     default: None
     aliases: []
   admin_username:
     description:
       - The user name to log on the Ranger Admin. Must have enough rights to manage policies.
-      - Also accepts the special value C(KERBEROS). In such case, a valid Kerberos ticket must exist for the ansible_user account on the target system. (A C(kinit) must be issued under this account). 
+      - Also accepts the special value C(KERBEROS). In such case, a valid Kerberos ticket must exist for the ansible_user account on the target system. (A C(kinit) must be issued under this account).
         Then HDFS operation will be performed on behalf of the user defined by the Kerberos ticket.
     required: true
     default: None
@@ -55,14 +52,14 @@ options:
     description:
       - Useful if Ranger Admin connection is using SSL. Allow to specify a CA_BUNDLE file, a file that contains root and intermediate certificates to validate the Ranger Admin certificate.
       - In its simplest case, it could be a file containing the server certificate in .pem format.
-      - This file will be looked up on the remote system, on which this module will be executed. 
+      - This file will be looked up on the remote system, on which this module will be executed.
     required: false
     default: None
     aliases: []
   service_name:
     description:
-      - In most cases, you should not need to set this parameter. It define the Ranger Admin Kafka service, typically <yourClusterName>_kafka. 
-      - It must be set if there are several such services defined in your Ranger Admin configuration, to select the one you intend to use.  
+      - In most cases, you should not need to set this parameter. It define the Ranger Admin Kafka service, typically <yourClusterName>_kafka.
+      - It must be set if there are several such services defined in your Ranger Admin configuration, to select the one you intend to use.
     required: false
     default: None
     aliases: []
@@ -84,9 +81,9 @@ options:
     required: true
     default: None
     aliases: []
-  policies[0..n].topics:
+  policies[0..n].topic:
     description:
-      - A list of Kafka topics this policy will apply on. Accept wildcard characters '*' and '?'
+      - A list of Kafka topic this policy will apply on. Accept wildcard characters '*' and '?'
     required: true
     default: None
     aliases: []
@@ -134,13 +131,14 @@ options:
     aliases: []
   policies[0..n].permissions[0..n].delegate_admin:
     description:
-      - When a policy is assigned to a user or a group of users those users become the delegated admin. The delegated admin can update, delete the policies. 
+      - When a policy is assigned to a user or a group of users those users become the delegated admin. The delegated admin can update, delete the policies.
     required: false
     default: False
     aliases: []
-      
+
 author:
     - "Serge ALEXANDRE"
+    - "Anil Wavde"
 
 '''
 
@@ -159,13 +157,13 @@ EXAMPLES = '''
       admin_username: admin
       admin_password: admin
       validate_certs: no
-      policies: 
+      policies:
       - name: "kpolicy1"
-        topics: 
+        topic:
         - "topic1"
         permissions:
         - users:
-          - app1 
+          - app1
           accesses:
           - Publish
         - users:
@@ -175,14 +173,14 @@ EXAMPLES = '''
           - grp2
           accesses:
           - consume
-          
+
 
 
 # Same result, expressed in a different way
 - hosts: en1
   vars:
     policy1:
-      { name: kpolicy1, topics: [ topic1 ], permissions: [ { users: [ app1 ], accesses: [ publish ] }, { users: [ app2 ], groups: [ grp1, grp2 ], accesses: [ consume ] } ] }
+      { name: kpolicy1, topic: [ topic1 ], permissions: [ { users: [ app1 ], accesses: [ publish ] }, { users: [ app2 ], groups: [ grp1, grp2 ], accesses: [ consume ] } ] }
   roles:
   - ranger_modules
   tasks:
@@ -192,50 +190,37 @@ EXAMPLES = '''
       admin_username: admin
       admin_password: admin
       validate_certs: no
-      policies: 
+      policies:
       - "{{ policy1 }}"
-          
-          
-          
+
+
+
 '''
 import warnings
-from sets import Set
-
-HAS_REQUESTS = False
-try:
-    import requests
-    from requests.auth import HTTPBasicAuth
-    HAS_REQUESTS = True
-except (ImportError, AttributeError):
-    # AttributeError if __version__ is not present
-    pass
-
-HAS_KERBEROS = False
-try:
-    from requests_kerberos import HTTPKerberosAuth
-    HAS_KERBEROS = True
-except ImportError:
-    pass
+from oci._vendor import requests
+from oci._vendor.requests.auth import HTTPBasicAuth
 
 # Global, to allow access from error
 module = None
+resourceType = None
+allowedResourceType = None
 logs = []
 logLevel = 'None'
- 
+
 def log(level, message):
     x = level+':' + message
     logs.append(x)
-        
+
 def debug(message):
     if logLevel == 'debug':
         log("DEBUG", message)
- 
+
 def info(message):
     if logLevel == "info"  or logLevel == "debug":
         log("INFO", message)
- 
+
 class RangerAPI:
-    
+
     def __init__(self, endpoint, username, password, verify):
         self.endpoint = endpoint
         self.username = username
@@ -243,10 +228,7 @@ class RangerAPI:
         self.verify = verify
         self.serviceNamesByType = None
         if self.username == "KERBEROS":
-            if not HAS_KERBEROS:
-                error("'python-requests-kerberos' package is not installed")
-            else:
-                self.auth = HTTPKerberosAuth()            
+            self.auth = HTTPKerberosAuth()
         else:
             self.auth = HTTPBasicAuth(self.username, self.password)
             warnings.filterwarnings("ignore", ".*Unverified HTTPS.*")
@@ -257,7 +239,7 @@ class RangerAPI:
         resp = requests.get(url, auth = self.auth, verify=self.verify)
         debug("HTTP GET({})  --> {}".format(url, resp.status_code))
         if resp.status_code == 200:     # Warning: Failing auth may trigger a 200 with an HTML login page.
-            contentType = resp.headers["content-type"] if ("content-type" in resp.headers) else "unknow" 
+            contentType = resp.headers["content-type"] if ("content-type" in resp.headers) else "unknown"
             debug("Response content-type:{}".format(contentType))
             if "json" in contentType:
                 result = resp.json()
@@ -270,7 +252,7 @@ class RangerAPI:
             error("KERBEROS authentication failed! (Did you perform kinit ?)")
         else:
             error("Invalid returned http code '{0}' when calling GET on '{1}'".format(resp.status_code, url))
-    
+
     def getServiceNameByType(self, stype, candidate=None):
         if self.serviceNamesByType == None:
             self.serviceNamesByType = {}
@@ -294,31 +276,31 @@ class RangerAPI:
 
     def getPolicy(self, service, policyName):
         return self.get("service/public/v2/api/service/{0}/policy?policyName={1}".format(service, policyName))
-         
+
     def createPolicy(self, policy):
         url = self.endpoint + '/service/public/v2/api/policy'
         resp = requests.post(url, auth = self.auth, json=policy, headers={'content-type': 'application/json'}, verify=self.verify)
-        debug("HTTP POST({})  --> {}".format(url, resp.status_code))        
+        debug("HTTP POST({})  --> {}".format(url, resp.status_code))
         if resp.status_code != 200:
             error("Invalid returned http code '{0}' when calling POST on '{1}': {2}".format(resp.status_code, url, resp.text))
-        
+
     def deletePolicy(self, pid):
         url = "{0}/service/public/v2/api/policy/{1}".format(self.endpoint, pid)
         resp = requests.delete(url, auth = self.auth, verify=self.verify)
-        debug("HTTP DELETE({})  --> {}".format(url, resp.status_code))        
+        debug("HTTP DELETE({})  --> {}".format(url, resp.status_code))
         if resp.status_code < 200 or resp.status_code > 299:
             error("Invalid returned http code '{0}' when calling DELETE on '{1}: {2}'".format(resp.status_code, url, resp.text))
-            
+
     def updatePolicy(self, policy):
         url = "{0}/service/public/v2/api/policy/{1}".format(self.endpoint, policy["id"])
         resp = requests.put(url, auth = self.auth, json=policy, headers={'content-type': 'application/json'}, verify=self.verify)
-        debug("HTTP PUT({})  --> {}".format(url, resp.status_code))        
+        debug("HTTP PUT({})  --> {}".format(url, resp.status_code))
         if resp.status_code != 200:
             error("Invalid returned http code '{0}' when calling PUT on '{1}': {2}".format(resp.status_code, url, resp.text))
-    
+
     def close(self):
         pass
-    
+
 # ---------------------------------------------------------------------------------
 
 
@@ -365,7 +347,7 @@ def diffValue(left, right, path, result):
                     result["differsByValue"].append(path)
                 else:
                     pass
-            
+
 def normalizeType(value):
     """
     Try to normalize o type, to be able to compare them
@@ -374,8 +356,8 @@ def normalizeType(value):
         return str(value)
     else:
         return value
-    
-    
+
+
 
 def diffDict(left, right, path, result):
     #print "diffDict(left:{0}   right:{1})".format(left, right)
@@ -391,8 +373,8 @@ def diffDict(left, right, path, result):
             pass
         else:
             result['missingOnLeft'].append(path2)
-            
-            
+
+
 def diffList(left, right, path, result):
     for x in range(len(left)):
         path2 = path + '[' + str(x) + ']'
@@ -403,13 +385,13 @@ def diffList(left, right, path, result):
     for x in range(len(left), len(right)):
         path2 = path + '[' + str(x) + ']'
         result['missingOnLeft'].append(path2)
-        
 
-    
+
+
 # ---------------------------------------------------------------------------------
 
 
-ALLOWED_MISSING_ON_RIGHT = Set([".version", ".policyType", ".guid"])
+ALLOWED_MISSING_ON_RIGHT = set([".version", ".policyType", ".guid"])
 
 def isPolicyIdentical(old, new):
     result = digdiff(old, new)
@@ -428,7 +410,7 @@ def isPolicyIdentical(old, new):
         return True
 
 
-        
+
 # --------------------------------------------------------- Grooming helper function
 
 def checkListOfStrNotEmpty(base, attr, prefix):
@@ -459,7 +441,7 @@ def checkTypeWithDefault(base, attr, typ, default, prefix):
     else:
         if not isinstance(base[attr], typ):
             error("{0}: Attribute '{1}' if of wrong type. Must by a {2}".format(prefix, attr, typ))
-    
+
 def checkEnumWithDefault(base, attr, candidates, default, prefix):
     if attr not in base:
         base[attr] = default
@@ -469,13 +451,28 @@ def checkEnumWithDefault(base, attr, candidates, default, prefix):
         else:
             if not base[attr] in candidates:
                 error("{0}: Attribute '{1}' must be one of the following: {2}".format(prefix, attr, candidates))
-                
+
 def checkValidAttr(base, validAttrSet, prefix):
     for attr in base:
-        if attr not in validAttrSet: 
-            error("{0}: Invalid attribute '{1}'. Must be one of {2}".format(prefix, attr, validAttrSet))                           
+        is_valid = False
+        for valid_attr in validAttrSet:
+            if isinstance(valid_attr, (set, list)):
+                if attr in valid_attr:
+                    is_valid = True
+                    break
+            elif attr == valid_attr:
+                is_valid = True
+                break
+        if not is_valid:
+            error("{0}: Invalid attribute '{1}'. Must be one of {2}".format(prefix, attr, validAttrSet))
 
-
+def checkResourceType(base, allowedResourceType, prefix):
+    providedResourceType = [attr for attr in base if attr in allowedResourceType]
+    if len(providedResourceType) > 1:
+        error("{0}: Only one of {1} can be provided, but found {2}".format(
+            prefix, allowedResourceType, providedResourceType))
+    resourceType = providedResourceType[0] if providedResourceType else None
+    return resourceType
 
 def groom(policy):
     """
@@ -487,13 +484,14 @@ def groom(policy):
         error("Kafka policy: Attribute 'name' if of wrong type. Must by a string")
     prefix = "Kafka policy '{0}': ".format(policy['name'])
 
-    checkValidAttr(policy, ['name', 'topics', 'audit', 'enabled', 'permissions'], prefix)
+    global allowedResourceType
+    checkValidAttr(policy, ['name','audit', allowedResourceType, 'enabled', 'permissions'], prefix)
 
-    checkListOfStrNotEmpty(policy, "topics", prefix)        
-    
+    resourceType = checkResourceType(policy, allowedResourceType, prefix)
+    checkListOfStrNotEmpty(policy, resourceType, prefix)
     checkTypeWithDefault(policy, "audit", bool, True, prefix)
     checkTypeWithDefault(policy, "enabled", bool, True, prefix)
-    
+
     checkTypeWithDefault(policy, "permissions", list, [], prefix)
 
     for permission in policy['permissions']:
@@ -503,11 +501,10 @@ def groom(policy):
         checkListOfStr(permission, 'accesses', prefix)
         checkListOfStr(permission, 'ip_addresses', prefix)
         checkTypeWithDefault(permission, 'delegate_admin', bool, False, prefix)
-    
-        
 
+    return resourceType
 
-def newPolicy(tgtPolicy, service):
+def newPolicy(tgtPolicy, resourceType, service):
     policy = {
         'allowExceptions': [],
         'dataMaskPolicyItems': [],
@@ -517,11 +514,11 @@ def newPolicy(tgtPolicy, service):
         'isEnabled': tgtPolicy['enabled'],
         'name': tgtPolicy['name'],
         'policyItems': [],
-        'resources': { 
-            "topic": { 
+        'resources': {
+            resourceType: {
                 "isExcludes": False,
                 "isRecursive": False,
-                "values": tgtPolicy["topics"]
+                "values": tgtPolicy[resourceType]
             }
         },
         'rowFilterPolicyItems': [],
@@ -540,36 +537,32 @@ def newPolicy(tgtPolicy, service):
             tp['conditions'].append({ "type": "ip-range", "values": p['ip_addresses']})
         policy['policyItems'].append(tp)
     return policy
-    
-    
+
 rangerAPI = None
 
 def cleanup():
     if rangerAPI != None:
         rangerAPI.close()
-    
 
 def error(message):
     cleanup()
-    module.fail_json(msg = message, logs=logs)    
+    module.fail_json(msg = message, logs=logs)
 
 class Parameters:
     pass
-               
-               
+
 def checkParameters(p):
-    pass               
-                
+    pass
+
 def main():
-    
     global module
     module = AnsibleModule(
         argument_spec = dict(
             state = dict(required=False, choices=['present','absent'], default="present"),
             admin_url = dict(required=True, type='str'),
             admin_username = dict(required=True, type='str'),
-            admin_password = dict(required=True, type='str'),
-            validate_certs = dict(required=False, type='bool', default=True),
+            admin_password = dict(required=True, type='str',no_log=True),
+            validate_certs = dict(required=False, type='bool', default=False),
             ca_bundle_file = dict(required=False, type='str'),
             service_name = dict(required=False, type='str'),
             policies = dict(required=True, type='list'),
@@ -577,59 +570,58 @@ def main():
         ),
         supports_check_mode=False
     )
-    
-    if not HAS_REQUESTS:
-        module.fail_json(msg="python-requests package is not installed")    
 
-    p = Parameters()
-    p.state = module.params['state']
-    p.adminUrl = module.params['admin_url']
-    p.adminUsername = module.params['admin_username']
-    p.adminPassword = module.params['admin_password']
-    p.validateCerts = module.params['validate_certs']
-    p.ca_bundleFile = module.params['ca_bundle_file']
-    p.serviceName = module.params['service_name']
-    p.policies = module.params['policies']
-    p.logLevel = module.params['log_level']
-    p.changed = False
+    params = Parameters()
+    params.state = module.params['state']
+    params.adminUrl = module.params['admin_url']
+    params.adminUsername = module.params['admin_username']
+    params.adminPassword = module.params['admin_password']
+    params.validateCerts = module.params['validate_certs']
+    params.ca_bundleFile = module.params['ca_bundle_file']
+    params.serviceName = module.params['service_name']
+    params.policies = module.params['policies']
+    params.logLevel = module.params['log_level']
+    params.changed = False
 
-    global  logLevel
-    logLevel = p.logLevel
+    global logLevel
+    global allowedResourceType
+    logLevel = params.logLevel
+    allowedResourceType = {'topic', 'cluster', 'delegationtoken', 'consumergroup', 'user', 'transactionalid'}
 
-    checkParameters(p)
-        
-    if p.ca_bundleFile != None:
-        verify = p.ca_bundleFile
+    checkParameters(params)
+
+    if params.ca_bundleFile != None:
+        verify = params.ca_bundleFile
     else:
-        verify = p.validateCerts
-    
+        verify = params.validateCerts
+
     global rangerAPI
-    rangerAPI =  RangerAPI(p.adminUrl, p.adminUsername , p.adminPassword , verify)
+    rangerAPI =  RangerAPI(params.adminUrl, params.adminUsername , params.adminPassword , verify)
 
     result = {}
-    kafkaServiceName = rangerAPI.getServiceNameByType("kafka", p.serviceName)
-    # Perform check before effective operation
-    for tgtPolicy in p.policies:
-        groom(tgtPolicy)    
-    for tgtPolicy in p.policies:
+    kafkaServiceName = rangerAPI.getServiceNameByType("kafka", params.serviceName)
+
+    for tgtPolicy in params.policies:
+        # Perform check before effective operation
+        resourceType = groom(tgtPolicy)
         policyName = tgtPolicy['name']
         result[policyName] = {}
         oldPolicies = rangerAPI.getPolicy(kafkaServiceName, policyName)
         debug("oldPolicies: " + repr(oldPolicies))
-        #misc.ppprint(oldPolicies)
+
         if len(oldPolicies) > 1:
             error("More than one policy with name '{0}' !".format(policyName))
-        if p.state == 'present':
+
+        if params.state == 'present':
             if len(oldPolicies) == 0:
-                policy = newPolicy(tgtPolicy, kafkaServiceName)
-                #misc.ppprint(p)
+                policy = newPolicy(tgtPolicy, resourceType, kafkaServiceName)
                 rangerAPI.createPolicy(policy)
                 result[policyName]['action'] = "created"
-                p.changed = True
+                params.changed = True
             else:
                 oldPolicy = oldPolicies[0]
                 pid = oldPolicy["id"]
-                policy = newPolicy(tgtPolicy, kafkaServiceName)
+                policy = newPolicy(tgtPolicy, resourceType, kafkaServiceName)
                 policy["id"] = pid
                 result[policyName]['id'] = pid
                 if isPolicyIdentical(oldPolicy, policy):
@@ -637,24 +629,22 @@ def main():
                 else:
                     result[policyName]['action'] = "updated"
                     rangerAPI.updatePolicy(policy)
-                    p.changed = True
+                    params.changed = True
                 #misc.ppprint(oldPolicy)
-        elif p.state == 'absent':
+        elif params.state == 'absent':
             if len(oldPolicies) == 1:
                 rangerAPI.deletePolicy(oldPolicies[0]["id"])
                 result[policyName]['action'] = "deleted"
-                p.changed = True
+                params.changed = True
             else:
                 result[policyName]['action'] = "none"
-    
+
     cleanup()
     module.exit_json(
-        changed = p.changed,
+        changed = params.changed,
         policies = result,
         logs = logs
     )
-
-
 
 from ansible.module_utils.basic import *  #@UnusedWildImport
 
